@@ -4,53 +4,53 @@ const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { DatabaseSync } = require('node:sqlite');
 const E = require('./public/engine.js');
 const LIST = require('./listings.js');
 
 const PORT = +process.env.PORT || 3000;
-const DB_PATH = process.env.DB_PATH || path.join(__dirname, 'data', 'gatherly.db');
 const AI_KEY = process.env.ANTHROPIC_API_KEY || '';
 const AI_MODEL = process.env.ANTHROPIC_MODEL || 'claude-sonnet-5-5';
 const PUBLIC = path.join(__dirname, 'public');
 
-/* ---------- database ---------- */
-fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
-const db = new DatabaseSync(DB_PATH);
-db.exec(`
-PRAGMA journal_mode=WAL;
-CREATE TABLE IF NOT EXISTS events(id TEXT PRIMARY KEY, admin_token TEXT NOT NULL, data TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS responses(id TEXT PRIMARY KEY, event_id TEXT NOT NULL REFERENCES events(id) ON DELETE CASCADE, edit_token TEXT NOT NULL, data TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
-CREATE INDEX IF NOT EXISTS responses_event ON responses(event_id);
-CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL, name TEXT NOT NULL, pass TEXT NOT NULL, created_at INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS messages(id TEXT PRIMARY KEY, event_id TEXT NOT NULL, author TEXT NOT NULL, role TEXT NOT NULL, text TEXT NOT NULL, created_at INTEGER NOT NULL);
-CREATE INDEX IF NOT EXISTS messages_event ON messages(event_id, created_at);
-CREATE TABLE IF NOT EXISTS sessions(hash TEXT PRIMARY KEY, user_id TEXT NOT NULL, expires INTEGER NOT NULL);
-`);
-if (!db.prepare('PRAGMA table_info(events)').all().some(c => c.name === 'owner_id')) db.exec('ALTER TABLE events ADD COLUMN owner_id TEXT');
-db.exec('CREATE INDEX IF NOT EXISTS events_owner ON events(owner_id)');
-const q = {
-  getEvent: db.prepare('SELECT * FROM events WHERE id=?'),
-  addEvent: db.prepare('INSERT INTO events(id,admin_token,data,created_at,updated_at,owner_id) VALUES(?,?,?,?,?,?)'),
-  ownerEvents: db.prepare('SELECT * FROM events WHERE owner_id=? ORDER BY created_at DESC'),
-  countResp: db.prepare('SELECT COUNT(*) AS n FROM responses WHERE event_id=?'),
-  userByEmail: db.prepare('SELECT * FROM users WHERE email=?'),
-  userById: db.prepare('SELECT id,email,name FROM users WHERE id=?'),
-  addUser: db.prepare('INSERT INTO users(id,email,name,pass,created_at) VALUES(?,?,?,?,?)'),
-  addSession: db.prepare('INSERT INTO sessions(hash,user_id,expires) VALUES(?,?,?)'),
-  getSession: db.prepare('SELECT * FROM sessions WHERE hash=?'),
-  delSession: db.prepare('DELETE FROM sessions WHERE hash=?'),
-  purgeSessions: db.prepare('DELETE FROM sessions WHERE expires<?'),
-  listMsgs: db.prepare('SELECT id,author,role,text,created_at FROM (SELECT * FROM messages WHERE event_id=? ORDER BY created_at DESC LIMIT 300) ORDER BY created_at'),
-  addMsg: db.prepare('INSERT INTO messages(id,event_id,author,role,text,created_at) VALUES(?,?,?,?,?,?)'),
-  delMsg: db.prepare('DELETE FROM messages WHERE id=? AND event_id=?'),
-  setEvent: db.prepare('UPDATE events SET data=?, updated_at=? WHERE id=?'),
-  listResp: db.prepare('SELECT * FROM responses WHERE event_id=? ORDER BY created_at'),
-  getResp: db.prepare('SELECT * FROM responses WHERE id=? AND event_id=?'),
-  addResp: db.prepare('INSERT INTO responses(id,event_id,edit_token,data,created_at,updated_at) VALUES(?,?,?,?,?,?)'),
-  setResp: db.prepare('UPDATE responses SET data=?, updated_at=? WHERE id=?'),
-  delResp: db.prepare('DELETE FROM responses WHERE id=? AND event_id=?')
+/* ---------- database (local SQLite file, or Turso when TURSO_DATABASE_URL is set) ---------- */
+const db = require('./db.js')();
+const SQL = {
+  getEvent: 'SELECT * FROM events WHERE id=?',
+  addEvent: 'INSERT INTO events(id,admin_token,data,created_at,updated_at,owner_id) VALUES(?,?,?,?,?,?)',
+  ownerEvents: 'SELECT * FROM events WHERE owner_id=? ORDER BY created_at DESC',
+  countResp: 'SELECT COUNT(*) AS n FROM responses WHERE event_id=?',
+  userByEmail: 'SELECT * FROM users WHERE email=?',
+  userById: 'SELECT id,email,name FROM users WHERE id=?',
+  addUser: 'INSERT INTO users(id,email,name,pass,created_at) VALUES(?,?,?,?,?)',
+  addSession: 'INSERT INTO sessions(hash,user_id,expires) VALUES(?,?,?)',
+  getSession: 'SELECT * FROM sessions WHERE hash=?',
+  delSession: 'DELETE FROM sessions WHERE hash=?',
+  purgeSessions: 'DELETE FROM sessions WHERE expires<?',
+  listMsgs: 'SELECT id,author,role,text,created_at FROM (SELECT * FROM messages WHERE event_id=? ORDER BY created_at DESC LIMIT 300) ORDER BY created_at',
+  addMsg: 'INSERT INTO messages(id,event_id,author,role,text,created_at) VALUES(?,?,?,?,?,?)',
+  delMsg: 'DELETE FROM messages WHERE id=? AND event_id=?',
+  setEvent: 'UPDATE events SET data=?, updated_at=? WHERE id=?',
+  listResp: 'SELECT * FROM responses WHERE event_id=? ORDER BY created_at',
+  getResp: 'SELECT * FROM responses WHERE id=? AND event_id=?',
+  addResp: 'INSERT INTO responses(id,event_id,edit_token,data,created_at,updated_at) VALUES(?,?,?,?,?,?)',
+  setResp: 'UPDATE responses SET data=?, updated_at=? WHERE id=?',
+  delResp: 'DELETE FROM responses WHERE id=? AND event_id=?'
 };
+const q = Object.fromEntries(Object.entries(SQL).map(([k, sql]) => [k, { get: (...a) => db.get(sql, a), all: (...a) => db.all(sql, a), run: (...a) => db.run(sql, a) }]));
+async function initDb() {
+  await db.batch([
+    'CREATE TABLE IF NOT EXISTS events(id TEXT PRIMARY KEY, admin_token TEXT NOT NULL, data TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, owner_id TEXT)',
+    'CREATE TABLE IF NOT EXISTS responses(id TEXT PRIMARY KEY, event_id TEXT NOT NULL, edit_token TEXT NOT NULL, data TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)',
+    'CREATE INDEX IF NOT EXISTS responses_event ON responses(event_id)',
+    'CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL, name TEXT NOT NULL, pass TEXT NOT NULL, created_at INTEGER NOT NULL)',
+    'CREATE TABLE IF NOT EXISTS messages(id TEXT PRIMARY KEY, event_id TEXT NOT NULL, author TEXT NOT NULL, role TEXT NOT NULL, text TEXT NOT NULL, created_at INTEGER NOT NULL)',
+    'CREATE INDEX IF NOT EXISTS messages_event ON messages(event_id, created_at)',
+    'CREATE TABLE IF NOT EXISTS sessions(hash TEXT PRIMARY KEY, user_id TEXT NOT NULL, expires INTEGER NOT NULL)'
+  ]);
+  const cols = await db.all('PRAGMA table_info(events)');
+  if (!cols.some(c => c.name === 'owner_id')) await db.run('ALTER TABLE events ADD COLUMN owner_id TEXT');
+  await db.run('CREATE INDEX IF NOT EXISTS events_owner ON events(owner_id)');
+}
 
 const token = () => crypto.randomBytes(24).toString('base64url');
 const shortId = (n = 8) => { const a = 'abcdefghjkmnpqrstuvwxyz23456789'; return [...crypto.randomBytes(n)].map(b => a[b % a.length]).join(''); };
@@ -68,23 +68,23 @@ function checkPw(pw, stored) {
 }
 const DUMMY_HASH = hashPw(crypto.randomBytes(12).toString('hex'));
 function cookies(req) { const o = {}; for (const part of String(req.headers.cookie || '').split(';')) { const i = part.indexOf('='); if (i > 0) o[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim()); } return o; }
-function currentUser(req) {
+async function currentUser(req) {
   const t = cookies(req).gs; if (!t) return null;
-  const s = q.getSession.get(sha(t));
+  const s = await q.getSession.get(sha(t));
   if (!s || s.expires < Date.now()) return null;
-  return q.userById.get(s.user_id) || null;
+  return await q.userById.get(s.user_id) || null;
 }
 const secure = req => process.env.COOKIE_SECURE === '1' || req.headers['x-forwarded-proto'] === 'https';
-function startSession(req, res, userId) {
+async function startSession(req, res, userId) {
   const t = crypto.randomBytes(32).toString('base64url');
-  q.addSession.run(sha(t), userId, Date.now() + SESSION_DAYS * 864e5);
+  await q.addSession.run(sha(t), userId, Date.now() + SESSION_DAYS * 864e5);
   res.setHeader('Set-Cookie', `gs=${t}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${SESSION_DAYS * 86400}${secure(req) ? '; Secure' : ''}`);
 }
-function endSession(req, res) {
-  const t = cookies(req).gs; if (t) q.delSession.run(sha(t));
+async function endSession(req, res) {
+  const t = cookies(req).gs; if (t) await q.delSession.run(sha(t));
   res.setHeader('Set-Cookie', `gs=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secure(req) ? '; Secure' : ''}`);
 }
-setInterval(() => q.purgeSessions.run(Date.now()), 3600000).unref();
+setInterval(() => q.purgeSessions.run(Date.now()).catch(() => {}), 3600000).unref();
 const validEmail = e => /^[^\s@]{1,64}@[^\s@]{1,190}\.[^\s@]{2,}$/.test(e);
 
 /* ---------- input cleaning: only known fields, bounded sizes ---------- */
@@ -141,9 +141,9 @@ function cleanResp(x, base) {
   return r;
 }
 
-const loadEvent = id => { const row = q.getEvent.get(String(id)); return row ? { row, ev: Object.assign(JSON.parse(row.data), { id: row.id }) } : null; };
-const loadResps = id => q.listResp.all(id).map(r => Object.assign(JSON.parse(r.data), { id: r.id, at: r.updated_at }));
-const saveEvent = (id, ev) => { delete ev.id; q.setEvent.run(JSON.stringify(ev), Date.now(), id); push(id); };
+const loadEvent = async id => { const row = await q.getEvent.get(String(id)); return row ? { row, ev: Object.assign(JSON.parse(row.data), { id: row.id }) } : null; };
+const loadResps = async id => (await q.listResp.all(id)).map(r => Object.assign(JSON.parse(r.data), { id: r.id, at: r.updated_at }));
+const saveEvent = async (id, ev) => { delete ev.id; await q.setEvent.run(JSON.stringify(ev), Date.now(), id); push(id); };
 
 /* ---------- live updates (server-sent events) ---------- */
 const streams = new Map();
@@ -223,14 +223,14 @@ function loginLimited(ip) { const now = Date.now(), h = (loginHits.get(ip) || []
 setInterval(() => loginHits.clear(), 3600000).unref();
 
 async function auth(req, res, action, ip) {
-  if (action === 'me' && req.method === 'GET') return send(res, 200, { user: currentUser(req) });
+  if (action === 'me' && req.method === 'GET') return send(res, 200, { user: await currentUser(req) });
   if (req.method !== 'POST') return fail(res, 405, 'Method not allowed');
-  if (action === 'logout') { endSession(req, res); return send(res, 200, { ok: true }); }
+  if (action === 'logout') { await endSession(req, res); return send(res, 200, { ok: true }); }
   if (loginLimited(ip)) return fail(res, 429, 'Too many attempts. Try again in a few minutes.');
   if (action === 'demo') {
     if (process.env.NO_DEMO) return fail(res, 404, 'The demo is not available.');
-    const u = q.userByEmail.get('demo@gatherly.local'); if (!u) return fail(res, 404, 'The demo is not available.');
-    startSession(req, res, u.id); return send(res, 200, { user: q.userById.get(u.id) });
+    const u = await q.userByEmail.get('demo@gatherly.local'); if (!u) return fail(res, 404, 'The demo is not available.');
+    await startSession(req, res, u.id); return send(res, 200, { user: await q.userById.get(u.id) });
   }
   const x = await body(req), email = str(x.email, 254).toLowerCase(), pw = String(x.password || '');
   if (action === 'signup') {
@@ -238,34 +238,36 @@ async function auth(req, res, action, ip) {
     if (!name) return fail(res, 400, 'Please add your name.');
     if (!validEmail(email)) return fail(res, 400, 'Please enter a valid email address.');
     if (pw.length < 8 || pw.length > 200) return fail(res, 400, 'Use a password of at least 8 characters.');
-    if (q.userByEmail.get(email)) return fail(res, 409, 'An account with this email already exists. Log in instead.');
+    if (await q.userByEmail.get(email)) return fail(res, 409, 'An account with this email already exists. Log in instead.');
     const id = shortId(12);
-    q.addUser.run(id, email, name, hashPw(pw), Date.now());
-    startSession(req, res, id); return send(res, 201, { user: q.userById.get(id) });
+    await q.addUser.run(id, email, name, hashPw(pw), Date.now());
+    await startSession(req, res, id); return send(res, 201, { user: await q.userById.get(id) });
   }
   if (action === 'login') {
-    const u = q.userByEmail.get(email);
+    const u = await q.userByEmail.get(email);
     const ok = checkPw(pw, u ? u.pass : DUMMY_HASH) && !!u;
     if (!ok) return fail(res, 401, 'That email and password do not match.');
-    startSession(req, res, u.id); return send(res, 200, { user: q.userById.get(u.id) });
+    await startSession(req, res, u.id); return send(res, 200, { user: await q.userById.get(u.id) });
   }
   return fail(res, 404, 'Not found');
 }
 
-function myEvents(req, res) {
-  const user = currentUser(req); if (!user) return fail(res, 401, 'Please log in.');
-  const out = q.ownerEvents.all(user.id).map(row => {
-    const ev = Object.assign(JSON.parse(row.data), { id: row.id }), list = loadResps(row.id), st = E.stats(ev, list);
-    return { id: row.id, title: ev.title, city: ev.city, meal: ev.meal, mode: ev.mode, status: ev.status, locked: ev.locked || null, deadline: ev.deadline,
-      replied: st.n, invited: st.inv.length, confirmed: st.rin.length, bestDate: st.best ? st.best.d : null, bestCount: st.best ? st.best.who.length : 0, rec: st.rec, createdAt: row.created_at };
-  });
+async function myEvents(req, res) {
+  const user = await currentUser(req); if (!user) return fail(res, 401, 'Please log in.');
+  const out = [];
+  for (const row of await q.ownerEvents.all(user.id)) {
+    const ev = Object.assign(JSON.parse(row.data), { id: row.id }), list = await loadResps(row.id), st = E.stats(ev, list);
+    out.push({
+      id: row.id, title: ev.title, city: ev.city, meal: ev.meal, mode: ev.mode, status: ev.status, locked: ev.locked || null, deadline: ev.deadline,
+      replied: st.n, invited: st.inv.length, confirmed: st.rin.length, bestDate: st.best ? st.best.d : null, bestCount: st.best ? st.best.who.length : 0, rec: st.rec, createdAt: row.created_at });
+  }
   return send(res, 200, { events: out });
 }
 
 async function api(req, res, parts) {
   const m = req.method, ip = req.headers['x-forwarded-for']?.split(',')[0].trim() || req.socket.remoteAddress;
   if (m !== 'GET' && limited(ip)) return fail(res, 429, 'Too many requests. Try again in a few minutes.');
-  const user = currentUser(req);
+  const user = await currentUser(req);
   const admin = (ctx) => !!user && ctx.row.owner_id === user.id;
 
   // POST /api/events  -> create (signed-in hosts only)
@@ -275,21 +277,21 @@ async function api(req, res, parts) {
     if (!ev.title) return fail(res, 400, 'Give the event a name.');
     if (ev.mode === 'A') { if ((ev.options || []).length < 2) return fail(res, 400, 'Add at least two plans with a name and a date.'); ev.dates = [...new Set(ev.options.map(o => o.date))].sort(); }
     else if (!(ev.dates || []).length) return fail(res, 400, 'Add at least one candidate date.');
-    let id; do id = shortId(); while (q.getEvent.get(id));
+    let id; do id = shortId(); while (await q.getEvent.get(id));
     const t = token(), now = Date.now();
-    q.addEvent.run(id, t, JSON.stringify(ev), now, now, user.id);
+    await q.addEvent.run(id, t, JSON.stringify(ev), now, now, user.id);
     return send(res, 201, { id });
   }
-  const ctx = loadEvent(parts[1]);
+  const ctx = await loadEvent(parts[1]);
   if (!ctx) return fail(res, 404, 'Event not found');
   const id = ctx.row.id, ev = ctx.ev;
 
   if (parts.length === 2) {
     // GET /api/events/:id -> participant view (plus own answers if a valid edit token is sent)
     if (m === 'GET') {
-      const list = loadResps(id), tk = req.headers['x-edit-token'];
+      const list = await loadResps(id), tk = req.headers['x-edit-token'];
       let mine = null;
-      if (tk) for (const row of q.listResp.all(id)) if (same(tk, row.edit_token)) { mine = Object.assign(JSON.parse(row.data), { id: row.id }); break; }
+      if (tk) for (const row of await q.listResp.all(id)) if (same(tk, row.edit_token)) { mine = Object.assign(JSON.parse(row.data), { id: row.id }); break; }
       const pub = Object.assign({}, ev); delete pub.expenses;
       const st = E.stats(ev, list);
       const pollTally = {};
@@ -300,14 +302,14 @@ async function api(req, res, parts) {
     if (m === 'PATCH') {
       if (!admin(ctx)) return fail(res, 403, 'Only the host of this event can do that.');
       const next = cleanEvent(await body(req), ev);
-      saveEvent(id, next);
+      await saveEvent(id, next);
       return send(res, 200, { ok: true });
     }
   }
   // GET /api/events/:id/admin
   if (parts[2] === 'admin' && m === 'GET') {
     if (!admin(ctx)) return fail(res, 403, 'Only the host of this event can do that.');
-    return send(res, 200, { event: ev, responses: loadResps(id) });
+    return send(res, 200, { event: ev, responses: await loadResps(id) });
   }
   // GET /api/events/:id/stream
   if (parts[2] === 'stream' && m === 'GET') {
@@ -321,24 +323,24 @@ async function api(req, res, parts) {
   // POST /api/events/:id/ai
   if (parts[2] === 'ai' && m === 'POST') {
     if (!admin(ctx)) return fail(res, 403, 'Only the host of this event can do that.');
-    return send(res, 200, await coordinate(ev, loadResps(id)));
+    return send(res, 200, await coordinate(ev, await loadResps(id)));
   }
   if (parts[2] === 'messages') {
     // group chat: the host, or a guest who has answered (proved by their edit token)
     let who = null;
     if (admin(ctx)) who = { author: ev.anchor || user.name, role: 'host' };
-    else { const tk = req.headers['x-edit-token']; if (tk) for (const row of q.listResp.all(id)) if (same(tk, row.edit_token)) { who = { author: JSON.parse(row.data).name || 'Guest', role: 'guest' }; break; } }
+    else { const tk = req.headers['x-edit-token']; if (tk) for (const row of await q.listResp.all(id)) if (same(tk, row.edit_token)) { who = { author: JSON.parse(row.data).name || 'Guest', role: 'guest' }; break; } }
     if (!who) return fail(res, 403, 'Answer the questionnaire first to join the chat.');
-    if (parts.length === 3 && m === 'GET') return send(res, 200, { messages: q.listMsgs.all(id) });
+    if (parts.length === 3 && m === 'GET') return send(res, 200, { messages: await q.listMsgs.all(id) });
     if (parts.length === 3 && m === 'POST') {
       const text = str((await body(req)).text, 1000);
       if (!text) return fail(res, 400, 'Write a message first.');
-      q.addMsg.run(shortId(12), id, who.author, who.role, text, Date.now()); push(id);
+      await q.addMsg.run(shortId(12), id, who.author, who.role, text, Date.now()); push(id);
       return send(res, 201, { ok: true });
     }
     if (parts.length === 4 && m === 'DELETE') {
       if (who.role !== 'host') return fail(res, 403, 'Only the host can remove messages.');
-      q.delMsg.run(parts[3], id); push(id); return send(res, 200, { ok: true });
+      await q.delMsg.run(parts[3], id); push(id); return send(res, 200, { ok: true });
     }
   }
   if (parts[2] === 'responses') {
@@ -346,13 +348,13 @@ async function api(req, res, parts) {
     if (parts.length === 3 && m === 'POST') {
       const r = cleanResp(await body(req));
       if (!r.name) return fail(res, 400, 'Please add your name.');
-      if (r.ref && !q.getResp.get(r.ref, id)) delete r.ref;
-      if (q.listResp.all(id).length >= 1000) return fail(res, 400, 'This event has reached its limit of answers.');
+      if (r.ref && !await q.getResp.get(r.ref, id)) delete r.ref;
+      if ((await q.listResp.all(id)).length >= 1000) return fail(res, 400, 'This event has reached its limit of answers.');
       const rid = shortId(10), t = token(), now = Date.now();
-      q.addResp.run(rid, id, t, JSON.stringify(r), now, now); push(id);
+      await q.addResp.run(rid, id, t, JSON.stringify(r), now, now); push(id);
       return send(res, 201, { id: rid, editToken: t });
     }
-    const row = parts[3] && q.getResp.get(parts[3], id);
+    const row = parts[3] && await q.getResp.get(parts[3], id);
     if (!row) return fail(res, 404, 'Answer not found');
     const cur = JSON.parse(row.data);
     // PUT /api/events/:id/responses/:rid -> participant edits own answer
@@ -360,8 +362,8 @@ async function api(req, res, parts) {
       if (!same(req.headers['x-edit-token'], row.edit_token)) return fail(res, 403, 'You can only change your own answers.');
       const r = cleanResp(await body(req), cur);
       if (!r.name) return fail(res, 400, 'Please add your name.');
-      if (r.ref && (r.ref === row.id || !q.getResp.get(r.ref, id))) delete r.ref;
-      q.setResp.run(JSON.stringify(r), Date.now(), row.id); push(id);
+      if (r.ref && (r.ref === row.id || !await q.getResp.get(r.ref, id))) delete r.ref;
+      await q.setResp.run(JSON.stringify(r), Date.now(), row.id); push(id);
       return send(res, 200, { ok: true });
     }
     // PATCH /api/events/:id/responses/:rid -> anchor marks paid
@@ -369,13 +371,13 @@ async function api(req, res, parts) {
       if (!admin(ctx)) return fail(res, 403, 'Only the host of this event can do that.');
       const x = await body(req);
       if ('paid' in x) cur.paid = !!x.paid;
-      q.setResp.run(JSON.stringify(cur), Date.now(), row.id); push(id);
+      await q.setResp.run(JSON.stringify(cur), Date.now(), row.id); push(id);
       return send(res, 200, { ok: true });
     }
     // DELETE /api/events/:id/responses/:rid -> anchor removes an answer
     if (parts.length === 4 && m === 'DELETE') {
       if (!admin(ctx)) return fail(res, 403, 'Only the host of this event can do that.');
-      q.delResp.run(row.id, id); push(id);
+      await q.delResp.run(row.id, id); push(id);
       return send(res, 200, { ok: true });
     }
   }
@@ -412,22 +414,24 @@ const server = http.createServer(async (req, res) => {
 });
 
 /* ---------- demo data ---------- */
-function seedDemo() {
-  if (process.env.NO_DEMO || q.getEvent.get('demo2012')) return;
+async function seedDemo() {
+  if (process.env.NO_DEMO || await q.getEvent.get('demo2012')) return;
   const now = Date.now();
-  let demoUser = q.userByEmail.get('demo@gatherly.local');
-  if (!demoUser) { q.addUser.run('demohost0001', 'demo@gatherly.local', 'Harsh (demo)', hashPw(token()), now); demoUser = { id: 'demohost0001' }; }
+  let demoUser = await q.userByEmail.get('demo@gatherly.local');
+  if (!demoUser) { await q.addUser.run('demohost0001', 'demo@gatherly.local', 'Harsh (demo)', hashPw(token()), now); demoUser = { id: 'demohost0001' }; }
   const ev = { title: 'Class of 2012 reunion', anchor: 'Harsh', city: 'Delhi NCR', mode: 'B', meal: 'Lunch', budgetMin: 700, budgetMax: 1000, guidelines: 'Lunch with food and drinks, families welcome', dates: ['2027-01-16', '2027-01-17', '2027-01-23', '2027-01-24'], options: [],
     listing: (({ id, title, kind, category, city, area, priceFrom, includes }) => ({ id, title, kind, category, city, area, priceFrom, includes }))(LIST.find('rooftop-hkv')),
     itinerary: [{ id: 'i1', date: '', time: '12:30', title: 'Arrivals and welcome drinks', note: '' }, { id: 'i2', date: '', time: '13:30', title: 'Lunch', note: 'Veg and non-veg buffet' }, { id: 'i3', date: '', time: '15:00', title: 'Throwback slideshow and group photo', note: 'Send old photos to Harsh' }],
     polls: [{ id: 'p1', q: 'Dress code?', closed: false, options: [{ id: 'o1', t: 'Casual' }, { id: 'o2', t: 'College T-shirts' }, { id: 'o3', t: 'Smart casual' }] }], invitees: 'Aman Priya Rohit Neha Karan Sneha Vikram Ananya Rahul Pooja Arjun Divya Sahil Meera Harsh'.split(' '), deadline: '2027-01-05', status: 'open', locked: null, expenses: [] };
-  q.addEvent.run('demo2012', token(), JSON.stringify(ev), now, now, demoUser.id);
+  await q.addEvent.run('demo2012', token(), JSON.stringify(ev), now, now, demoUser.id);
   const R = [['Aman', [16, 23], 900, 1200, 2, 0, 'nonveg', 1, ['DJ', 'Games']], ['Priya', [16, 17, 23], 800, 1000, 2, 1, 'veg', 0, ['Live music', 'Kids corner']], ['Rohit', [23, 24], 1000, 1500, 1, 0, 'nonveg', 1, ['DJ', 'Karaoke']], ['Neha', [16, 23], 700, 900, 2, 2, 'veg', 0, ['Magic show', 'Kids corner']], ['Karan', [16, 23, 24], 900, 1200, 2, 0, 'either', 1, ['Live music', 'Games']], ['Sneha', [17, 23], 800, 1000, 1, 0, 'veg', 0, ['Live music', 'Photo booth']], ['Vikram', [16, 23], 1000, 1500, 2, 1, 'nonveg', 1, ['Pool', 'DJ']], ['Ananya', [23], 700, 1000, 2, 0, 'either', 1, ['Karaoke', 'Live music']], ['Rahul', [16, 24], 600, 800, 1, 0, 'nonveg', 1, ['Games']]];
-  R.forEach(([name, d, comfort, max, adults, kids, food, drinks, exp], i) => q.addResp.run('demo' + i, 'demo2012', token(), JSON.stringify({ name, avail: d.map(x => '2027-01-' + x), comfort, max, adults, kids, food, drinks: !!drinks, exp, area: '', notes: '', vote: '', ok: [], pollVotes: { p1: ['o2', 'o1', 'o2', 'o3', 'o2', 'o1', 'o2', 'o2', 'o1'][i] } }), now + i, now + i));
-  [['Priya', 'guest', 'Can we keep it family friendly? Bringing my daughter.'], ['Harsh (demo)', 'host', 'Yes! The rooftop has a private section and we can add a kids corner.'], ['Rohit', 'guest', 'Sat 23rd works best for me. DJ please!']]
-    .forEach(([a, r, t], i) => q.addMsg.run('dm' + i, 'demo2012', a, r, t, now + 100 + i));
+  for (const [i, [name, d, comfort, max, adults, kids, food, drinks, exp]] of R.entries()) await q.addResp.run('demo' + i, 'demo2012', token(), JSON.stringify({ name, avail: d.map(x => '2027-01-' + x), comfort, max, adults, kids, food, drinks: !!drinks, exp, area: '', notes: '', vote: '', ok: [], pollVotes: { p1: ['o2', 'o1', 'o2', 'o3', 'o2', 'o1', 'o2', 'o2', 'o1'][i] } }), now + i, now + i);
+  const M = [['Priya', 'guest', 'Can we keep it family friendly? Bringing my daughter.'], ['Harsh (demo)', 'host', 'Yes! The rooftop has a private section and we can add a kids corner.'], ['Rohit', 'guest', 'Sat 23rd works best for me. DJ please!']];
+  for (const [i, [a, r, t]] of M.entries()) await q.addMsg.run('dm' + i, 'demo2012', a, r, t, now + 100 + i);
   console.log('Demo ready: guest page /e/demo2012; host dashboard via "Try the demo" on the home page');
 }
-seedDemo();
-
-server.listen(PORT, () => console.log(`Gatherly running on http://localhost:${PORT}  (AI coordinator: ${AI_KEY ? AI_MODEL : 'built-in rules; set ANTHROPIC_API_KEY to use Claude'})`));
+(async () => {
+  await initDb();
+  await seedDemo();
+  server.listen(PORT, () => console.log(`Gatherly running on http://localhost:${PORT}  (database: ${db.kind}; AI coordinator: ${AI_KEY ? AI_MODEL : 'built-in rules; set ANTHROPIC_API_KEY to use Claude'})`));
+})().catch(e => { console.error('Startup failed:', e.message); process.exit(1); });

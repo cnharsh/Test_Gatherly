@@ -32,11 +32,12 @@ Guests don't need to sign up or install an app. The anchor gets a private admin 
 
 ## Run it
 
-Needs **Node.js 22.5 or newer**. There are no packages to install; it uses Node's built-in SQLite.
+Needs **Node.js 22.5 or newer**. There are no packages to install: it uses Node's built-in SQLite locally, or Turso over HTTP when `TURSO_*` is set.
 
 ```bash
 npm start             # http://localhost:3000
-npm test              # end-to-end API test of every workflow
+npm test              # end-to-end API test of every workflow (local SQLite)
+npm run test:turso    # the same tests through the Turso HTTP backend (against a local stand-in)
 ```
 
 On first start it creates a demo reunion owned by a demo host. Click **Try the demo** on the home page to open its dashboard, or open the guest page at `/e/demo2012`. Anyone can use the demo, so set `NO_DEMO=1` once you go live with real users.
@@ -46,7 +47,9 @@ On first start it creates a demo reunion owned by a demo host. Click **Try the d
 | Variable | Default | What it does |
 |---|---|---|
 | `PORT` | `3000` | Port to listen on |
-| `DB_PATH` | `./data/gatherly.db` | SQLite file. Use a persistent disk in production. |
+| `DB_PATH` | `./data/gatherly.db` | Local SQLite file (used when Turso is not set). Needs a persistent disk in production. |
+| `TURSO_DATABASE_URL` | *(empty)* | Use a Turso database instead of a local file (for free hosts without a disk) |
+| `TURSO_AUTH_TOKEN` | *(empty)* | Token for that Turso database |
 | `ANTHROPIC_API_KEY` | *(empty)* | Turns on Claude for the AI coordinator. Without it, the built-in rule-based coordinator is used. |
 | `ANTHROPIC_MODEL` | `claude-sonnet-5-5` | Model for the coordinator |
 | `NO_DEMO` | *(empty)* | `1` = no demo event and no "Try the demo" login |
@@ -54,24 +57,35 @@ On first start it creates a demo reunion owned by a demo host. Click **Try the d
 
 ## Deploy
 
-Any host that runs Node 22 or Docker and gives you a persistent disk will work.
+### Free: Render + Turso (no disk needed)
+Render's free web service has no persistent disk, so the app stores its data in **Turso** (hosted SQLite) over Turso's HTTP API. Both have free plans.
+1. **Turso:** sign up at turso.tech, create a database (pick the region closest to your users) and create a database token. Copy the database URL (`libsql://…turso.io`) and the token.
+2. **Render:** New → Blueprint → pick this repo. `render.yaml` creates a free web service in Singapore. When asked, paste `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN` (and optionally `ANTHROPIC_API_KEY`). Apply.
+3. Open the `onrender.com` link. Free services sleep after about 15 minutes without visits; the next visit takes up to a minute to wake.
 
-**Docker**
-```bash
-docker build -t gatherly .
-docker run -p 3000:3000 -v gatherly-data:/data -e NO_DEMO=1 -e ANTHROPIC_API_KEY=sk-ant-... gatherly
+### Paid: Render Starter with a disk
+For an always-on site without Turso, change `plan: free` to `plan: starter` in `render.yaml`, remove the `TURSO_*` variables, and add:
+```yaml
+      - key: DB_PATH
+        value: /var/data/gatherly.db
+    disk:
+      name: gatherly-data
+      mountPath: /var/data
+      sizeGB: 1
 ```
 
-**Render (recommended)**: push this folder to a GitHub repo, then in Render choose **New → Blueprint** and pick the repo. `render.yaml` sets up the web service, a 1 GB disk for the database, HTTPS, the health check and secure cookies. Add `ANTHROPIC_API_KEY` in the dashboard if you want Claude as the coordinator. Disks need a paid instance (Starter).
-
-**Railway / Fly.io**: create a service from the repo with start command `npm start`, attach a volume and set `DB_PATH` to a file on it, and set `COOKIE_SECURE=1`.
-
-**A small VPS**: `npm start` under systemd or pm2, with Caddy or Nginx in front for HTTPS. Back up the `.db` file daily.
+### Docker / your own server
+```bash
+docker build -t gatherly .
+docker run -p 3000:3000 -v gatherly-data:/data -e COOKIE_SECURE=1 -e NO_DEMO=1 gatherly
+```
+Put Caddy or Nginx in front for HTTPS and back up the database file daily, or set the `TURSO_*` variables to keep data in Turso instead.
 
 ## How it's built
 
 ```
-server.js            HTTP server, JSON API, SQLite storage, live updates (server-sent events), AI coordinator
+db.js                Database layer: local SQLite file or Turso over HTTP
+server.js            HTTP server, JSON API, live updates (server-sent events), AI coordinator
 listings.js          Sample venue and experience packages, cities and occasions
 public/engine.js     Consensus engine (stats, shortlist, money, messages, rule-based coordinator), shared by browser and server
 public/app.js        Single-page front end: home, create, guest page, organiser dashboard

@@ -1,25 +1,22 @@
-# One-click deploy on Render: New > Blueprint > pick this repo.
+# Free deploy on Render: New > Blueprint > pick this repo.
+# The free web service has no disk, so data lives in a free Turso database (TURSO_* below).
 services:
   - type: web
     name: gatherly
     runtime: node
     region: singapore        # closest Render region to India
-    plan: starter            # persistent disks need a paid instance
+    plan: free
     buildCommand: "true"     # no dependencies to install
     startCommand: npm start
     healthCheckPath: /health
     envVars:
       - key: NODE_VERSION
         value: "22.12.0"
-      - key: DB_PATH
-        value: /var/data/gatherly.db
+      - key: TURSO_DATABASE_URL
+        sync: false          # paste from Turso, e.g. libsql://gatherly-yourname.turso.io
+      - key: TURSO_AUTH_TOKEN
+        sync: false          # paste the database token from Turso
       - key: COOKIE_SECURE
         value: "1"
       - key: ANTHROPIC_API_KEY
-        sync: false          # paste your key in the Render dashboard (optional)
-      - key: NO_DEMO
-        value: ""
-    disk:
-      name: gatherly-data
-      mountPath: /var/data
-      sizeGB: 1
+        sync: false          # optional: Claude for the AI coordinator

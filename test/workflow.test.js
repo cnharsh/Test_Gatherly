@@ -18,11 +18,18 @@ const call = async (p, { method = 'GET', body, admin, edit, root, origin } = {})
   return { status: r.status, json: await r.json(), cookie: (r.headers.get('set-cookie') || '').split(';')[0] };
 };
 
+let mock;
 test.before(async () => {
-  srv = spawn(process.execPath, ['--no-warnings', path.join(__dirname, '..', 'server.js')], { env: { ...process.env, PORT, DB_PATH: DB, ANTHROPIC_API_KEY: '' }, stdio: 'pipe' });
+  const env = { ...process.env, PORT, DB_PATH: DB, ANTHROPIC_API_KEY: '' };
+  if (process.env.TEST_TURSO) { // run the same tests against the Turso HTTP backend
+    mock = await require('./mock-turso.js')(PORT + 500, 'tok');
+    Object.assign(env, { TURSO_DATABASE_URL: `http://127.0.0.1:${PORT + 500}`, TURSO_AUTH_TOKEN: 'tok' });
+  }
+  srv = spawn(process.execPath, ['--no-warnings', path.join(__dirname, '..', 'server.js')], { env, stdio: 'pipe' });
+  srv.stderr.on('data', d => process.stderr.write(d));
   for (let i = 0; i < 50; i++) { try { await fetch(`http://127.0.0.1:${PORT}/health`); return; } catch { await new Promise(r => setTimeout(r, 100)); } }
 });
-test.after(() => srv.kill());
+test.after(() => { srv.kill(); if (mock) mock.close(); });
 
 test('host accounts', async () => {
   let r = await call('/auth/signup', { root: true, method: 'POST', body: { name: 'Host', email: 'Host@Example.com', password: 'short' } });

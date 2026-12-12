@@ -6,7 +6,8 @@
   "main": "server.js",
   "scripts": {
     "start": "node --no-warnings server.js",
-    "test": "node --no-warnings --test test/*.test.js"
+    "test": "node --no-warnings --test test/*.test.js",
+    "test:turso": "TEST_TURSO=1 node --no-warnings --test test/*.test.js"
   },
   "engines": { "node": ">=22.5" },
   "license": "UNLICENSED"
