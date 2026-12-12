@@ -1,0 +1,13 @@
+{
+  "name": "gatherly",
+  "version": "0.1.0",
+  "description": "AI-powered group event coordination: from \"Let's meet sometime\" to \"It's happening!\"",
+  "private": true,
+  "main": "server.js",
+  "scripts": {
+    "start": "node --no-warnings server.js",
+    "test": "node --no-warnings --test test/*.test.js"
+  },
+  "engines": { "node": ">=22.5" },
+  "license": "UNLICENSED"
+}

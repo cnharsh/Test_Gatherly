@@ -1,0 +1,25 @@
+# One-click deploy on Render: New > Blueprint > pick this repo.
+services:
+  - type: web
+    name: gatherly
+    runtime: node
+    region: singapore        # closest Render region to India
+    plan: starter            # persistent disks need a paid instance
+    buildCommand: "true"     # no dependencies to install
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_VERSION
+        value: "22.12.0"
+      - key: DB_PATH
+        value: /var/data/gatherly.db
+      - key: COOKIE_SECURE
+        value: "1"
+      - key: ANTHROPIC_API_KEY
+        sync: false          # paste your key in the Render dashboard (optional)
+      - key: NO_DEMO
+        value: ""
+    disk:
+      name: gatherly-data
+      mountPath: /var/data
+      sizeGB: 1
